@@ -5,34 +5,26 @@ import java.util.UUID
 object ChatService {
     private val chats = mutableListOf<Chat>()
 
-    fun createMessage(userId: UUID, text: String): Message {
-        val chatIndex = chats.indexOfFirst { it.userId == userId }
-
-        return if (chatIndex < 0) {
-            createChat(userId, text).messages[0]
-        } else {
-            val chat = chats[chatIndex]
-            val newMessage = Message(id = generateId(), chatId = chat.id, wasRead = false, text = text)
-
-            chats[chatIndex] = chat.copy(messages = chat.messages.plus((newMessage)))
-            newMessage
-        }
-    }
+    fun createMessage(userId: UUID, text: String) =
+        chats.withIndex()
+            .singleOrNull { it.value.userId == userId }
+            ?.let { (index, chat) ->
+                val newMessage = Message(id = generateId(), chatId = chat.id, wasRead = false, text = text)
+                chats[index] = chat.copy(messages = chat.messages.plus(newMessage))
+                newMessage
+            }
+            ?: createChat(userId, text).messages[0]
 
     fun deleteMessage(chatId: UUID, messageId: UUID) {
-        val chatIndex = getChatIndex(chatId)
-        val chat = chats[chatIndex]
-        val newMessages = chat.messages.toMutableList()
-        val wasMessageDeleted = newMessages.removeIf { it.id == messageId }
-
-        if (!wasMessageDeleted) {
-            throw MessageNotFoundException("Сообщение с id $messageId не найдено")
-        }
-
-        if (newMessages.isEmpty()) {
-            chats.remove(chat)
-        } else {
-            chats[chatIndex] = chat.copy(messages = newMessages)
+        getChatWithIndex(chatId).also { (index, chat) ->
+            chat.messages.toMutableList()
+                .apply {
+                    removeIf { it.id == messageId }
+                            || throw MessageNotFoundException("Сообщение с id $messageId не найдено")
+                }
+                .takeIf { it.isNotEmpty() }
+                ?.also { chats[index] = chat.copy(messages = it) }
+                ?: chats.remove(chat)
         }
     }
 
@@ -49,47 +41,38 @@ object ChatService {
 
     fun getChats(): List<Chat> = chats
 
-    fun getChatById(chatId: UUID) = chats[getChatIndex(chatId)]
+    fun getChatById(chatId: UUID) = getChatWithIndex(chatId).value
 
     fun getLastChatsMessages() = chats.map { it.messages.last() }
 
-    fun getChatMessages(userId: UUID, messageCount: Int): List<Message> {
-        val messages = chats.find { it.userId == userId }?.messages?.take(messageCount)
-
-        if (messages == null) {
-            throw ChatNotFoundException("Чат с собеседником $userId не найден")
-        }
-
-        return readMessages(messages, messages[0].chatId)
-    }
+    fun getChatMessages(userId: UUID, messageCount: Int) =
+        chats.singleOrNull { it.userId == userId }
+            .let { it?.messages ?: throw ChatNotFoundException("Чат с собеседником $userId не найден") }
+            .take(messageCount)
+            .let { readMessages(it, it[0].chatId) }
 
     fun getUnreadChatsCount() = chats.fold(0) { acc, chat ->
         if (chat.messages.all { it.wasRead }) acc else acc + 1
     }
 
-    private fun readMessages(messages: List<Message>, chatId: UUID): List<Message> {
-        val chatIndex = getChatIndex(chatId)
-        val readedMessages = mutableListOf<Message>()
-        val newMessages = chats[chatIndex].messages.toMutableList()
-
-        messages.forEach { message ->
-            val messageIndex = newMessages.indexOfFirst { it.id == message.id }
-            newMessages[messageIndex] = newMessages[messageIndex].copy(wasRead = true)
-            readedMessages += newMessages[messageIndex]
+    private fun readMessages(messages: List<Message>, chatId: UUID) =
+        getChatWithIndex(chatId).let { (index, chat) ->
+            messages.map { it.copy(wasRead = true) }
+                .also { readedMessages ->
+                    val messages = chat.messages.map { message ->
+                        if (readedMessages.any { it.id === message.id }) message.copy(wasRead = true)
+                        else message
+                    }
+                    chats[index] = chat.copy(messages = messages)
+                }
         }
-
-        return readedMessages
-    }
 
     private fun generateId() = UUID.randomUUID()
 
-    private fun getChatIndex(chatId: UUID): Int {
-        val chatIndex = chats.indexOfFirst { it.id == chatId }
-        if (chatIndex < 0) {
-            throw ChatNotFoundException("Чат с id $chatId не найден")
-        }
-        return chatIndex
-    }
+    private fun getChatWithIndex(chatId: UUID) =
+        chats.withIndex()
+            .singleOrNull { it.value.id == chatId }
+            ?: throw ChatNotFoundException("Чат с id $chatId не найден")
 
     fun clear() = chats.clear()
 }
